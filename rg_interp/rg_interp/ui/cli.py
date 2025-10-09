@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Iterable
 
@@ -17,17 +18,46 @@ from ..pipeline import SpeechPipeline
 from ..scripts.download_models import main as download_models
 
 
-def ensure_models_downloaded() -> None:
-    """Готовит директорию с моделями перед запуском пайплайна."""
 
-    cache_dir = Path(".cache/models")
-    marker = cache_dir / "README.txt"
+def ensure_models_downloaded(
+    cache_dir: Path | None = None,
+    download_fn: Callable[[], Path | None] | None = None,
+) -> Path:
+    """Готовит директорию с моделями перед запуском пайплайна.
+
+    Parameters
+    ----------
+    cache_dir
+        Каталог, где ожидаются модели. По умолчанию используется ``.cache/models``.
+    download_fn
+        Функция, запускающая загрузку моделей. Используется для подмены в тестах.
+
+    Returns
+    -------
+    Path
+        Фактический каталог с моделями.
+    """
+
+    if cache_dir is None:
+        cache_dir = Path(".cache/models")
+    marker = cache_dir / ".download_complete"
     if marker.exists():
         print(f"Модели уже подготовлены: {cache_dir}")
-        return
+        return cache_dir
 
     print("Модели не найдены. Запускаю загрузку…")
-    download_models()
+    if download_fn is None:
+        download_fn = download_models
+    result = download_fn()
+    if result is not None:
+        cache_dir = Path(result)
+        marker = cache_dir / ".download_complete"
+    if not marker.exists():
+        raise RuntimeError(
+            "Загрузка моделей не создала маркер завершения. Проверьте download_models."
+        )
+    print(f"Модели успешно подготовлены: {cache_dir}")
+    return cache_dir
 
 
 def build_parser() -> argparse.ArgumentParser:
