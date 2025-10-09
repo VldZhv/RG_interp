@@ -116,7 +116,9 @@ rg_interp/
 ## Запуск и эксплуатация
 0. `pip install -e .` — установка проекта в режиме разработки (выполнять из корня репозитория).
 1. `python -m rg_interp.scripts.download_models` — скачивание и кэширование всех моделей.
-2. `python -m rg_interp.pipeline --mode ru-en` — запуск CLI-пайплайна.
+    codex/create-application-as-per-readme-specifications-8c3tk6
+2. `python -m rg_interp.ui.cli --mode ru-en` — запуск консольного пайплайна со встроенным генератором тестового сигнала.
+   main
 3. Для GUI: `python -m rg_interp.ui.gui`.
 4. Настройки (устройства ввода/вывода, выбор моделей) хранятся в `config.toml`.
 
