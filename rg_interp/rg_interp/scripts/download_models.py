@@ -1,14 +1,17 @@
 """Скрипт скачивания и проверки ML-моделей."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+from importlib import resources as importlib_resources
 import json
 import os
 from pathlib import Path
 import tempfile
-from typing import Iterable, List, MutableMapping, Sequence
+from typing import BinaryIO, Iterable, Iterator, List, MutableMapping, Sequence
 from urllib import request
+from urllib.parse import urlparse
 
 
 # Базовый манифест из трёх небольших файлов. Он подходит для тестов и
@@ -18,17 +21,17 @@ from urllib import request
 DEFAULT_MANIFEST: Sequence[MutableMapping[str, str]] = (
     {
         "name": "whisper-small-stub",
-        "url": "https://huggingface.co/datasets/hf-internal-testing/fixtures-documentation/resolve/main/sample_text.txt",
+        "url": "package://rg_interp.scripts.default_models/asr/sample_text.txt",
         "path": "asr/sample_text.txt",
     },
     {
         "name": "opus-mt-ru-en-stub",
-        "url": "https://huggingface.co/datasets/hf-internal-testing/fixtures-documentation/resolve/main/sample_translations.json",
+        "url": "package://rg_interp.scripts.default_models/mt/sample_translations.json",
         "path": "mt/ru-en/sample_translations.json",
     },
     {
         "name": "tts-ru-stub",
-        "url": "https://huggingface.co/datasets/hf-internal-testing/fixtures-documentation/resolve/main/sample_tts.txt",
+        "url": "package://rg_interp.scripts.default_models/tts/sample_tts.txt",
         "path": "tts/ru/sample_tts.txt",
     },
 )
@@ -79,6 +82,57 @@ def _verify_checksum(path: Path, expected_sha: str) -> bool:
     return hasher.hexdigest().lower() == expected_sha.lower()
 
 
+@contextmanager
+def _open_resource_stream(resource: ModelResource) -> Iterator[BinaryIO]:
+    parsed = urlparse(resource.url)
+
+    if parsed.scheme in {"http", "https"}:
+        try:
+            with request.urlopen(resource.url) as response:
+                yield response  # type: ignore[misc]
+            return
+        except OSError as exc:  # pragma: no cover - сетевые ошибки сложно воспроизвести в тестах
+            raise DownloadError(f"Не удалось скачать {resource.name}: {exc}") from exc
+
+    if parsed.scheme == "file":
+        path = Path(parsed.path)
+        try:
+            with path.open("rb") as handle:
+                yield handle
+            return
+        except OSError as exc:
+            raise DownloadError(f"Не удалось открыть локальный файл для {resource.name}: {exc}") from exc
+
+    if parsed.scheme == "package":
+        if not parsed.netloc:
+            raise DownloadError(
+                f"Некорректный URL '{resource.url}' для {resource.name}: отсутствует имя пакета."
+            )
+        package = parsed.netloc
+        relative_path = parsed.path.lstrip("/")
+        if not relative_path:
+            raise DownloadError(
+                f"Некорректный URL '{resource.url}' для {resource.name}: отсутствует путь к ресурсу."
+            )
+        try:
+            resource_path = importlib_resources.files(package).joinpath(relative_path)
+        except (ImportError, ModuleNotFoundError, AttributeError) as exc:
+            raise DownloadError(
+                f"Не удалось найти пакет '{package}' для {resource.name}: {exc}"
+            ) from exc
+        if not resource_path.is_file():
+            raise DownloadError(
+                f"Ресурс '{relative_path}' в пакете '{package}' для {resource.name} не найден."
+            )
+        with resource_path.open("rb") as handle:
+            yield handle
+        return
+
+    raise DownloadError(
+        f"Протокол из URL '{resource.url}' для {resource.name} не поддерживается."
+    )
+
+
 def _download_file(resource: ModelResource, cache_dir: Path) -> Path:
     target = cache_dir / resource.relative_path
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -91,23 +145,20 @@ def _download_file(resource: ModelResource, cache_dir: Path) -> Path:
         target.unlink()
 
     print(f"Скачиваю {resource.name} из {resource.url}")
-    try:
-        with request.urlopen(resource.url) as response:
-            chunk_size = 64 * 1024
-            hasher = hashlib.sha256() if resource.sha256 else None
-            downloaded = 0
-            with tempfile.NamedTemporaryFile(delete=False, dir=target.parent) as tmp_file:
-                tmp_path = Path(tmp_file.name)
-                while True:
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    tmp_file.write(chunk)
-                    downloaded += len(chunk)
-                    if hasher is not None:
-                        hasher.update(chunk)
-    except OSError as exc:  # pragma: no cover - сетевые ошибки сложно воспроизвести в тестах
-        raise DownloadError(f"Не удалось скачать {resource.name}: {exc}") from exc
+    chunk_size = 64 * 1024
+    hasher = hashlib.sha256() if resource.sha256 else None
+    downloaded = 0
+    with tempfile.NamedTemporaryFile(delete=False, dir=target.parent) as tmp_file:
+        tmp_path = Path(tmp_file.name)
+        with _open_resource_stream(resource) as stream:
+            while True:
+                chunk = stream.read(chunk_size)
+                if not chunk:
+                    break
+                tmp_file.write(chunk)
+                downloaded += len(chunk)
+                if hasher is not None:
+                    hasher.update(chunk)
 
     if resource.size is not None and downloaded != resource.size:
         tmp_path.unlink(missing_ok=True)
