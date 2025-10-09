@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from pathlib import Path
 from typing import Iterable
 
 from ..audio_input import AudioInput
@@ -13,6 +14,20 @@ from ..asr_core import ASRCore
 from ..translation import MTService
 from ..tts_engine import TTSEngine
 from ..pipeline import SpeechPipeline
+from ..scripts.download_models import main as download_models
+
+
+def ensure_models_downloaded() -> None:
+    """Готовит директорию с моделями перед запуском пайплайна."""
+
+    cache_dir = Path(".cache/models")
+    marker = cache_dir / "README.txt"
+    if marker.exists():
+        print(f"Модели уже подготовлены: {cache_dir}")
+        return
+
+    print("Модели не найдены. Запускаю загрузку…")
+    download_models()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -36,6 +51,7 @@ def main(args: Iterable[str] | None = None) -> None:
     parser = build_parser()
     namespace = parser.parse_args(args)
     config = AppConfig.load()
+    ensure_models_downloaded()
     pipeline = create_pipeline(config)
 
     mode = namespace.mode
