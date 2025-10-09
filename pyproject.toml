@@ -18,6 +18,11 @@ dev = [
 
 [tool.setuptools]
 package-dir = {"" = "rg_interp"}
+include-package-data = true
+editable-backend = "path"
+
+[tool.setuptools.package-data]
+"rg_interp.scripts.default_models" = ["**/*.txt", "**/*.json"]
 
 [tool.setuptools.packages.find]
 where = ["rg_interp"]

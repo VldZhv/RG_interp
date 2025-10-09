@@ -16,6 +16,9 @@ dev = [
     "pytest>=7.4",
 ]
 
+[tool.setuptools]
+editable-backend = "path"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
