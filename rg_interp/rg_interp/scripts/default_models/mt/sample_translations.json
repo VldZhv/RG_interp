@@ -1,0 +1,10 @@
+{
+  "metadata": {
+    "direction": "ru-en",
+    "description": "Тестовые переводы для демонстрации загрузчика моделей."
+  },
+  "samples": [
+    {"source": "привет", "target": "hello"},
+    {"source": "мир", "target": "world"}
+  ]
+}
