@@ -114,7 +114,8 @@ rg_interp/
 ```
 
 ## Запуск и эксплуатация
-1. `python -m scripts.download_models` — скачивание и кэширование всех моделей.
+0. `pip install -e .` — установка проекта в режиме разработки (выполнять из корня репозитория).
+1. `python -m rg_interp.scripts.download_models` — скачивание и кэширование всех моделей.
 2. `python -m rg_interp.pipeline --mode ru-en` — запуск CLI-пайплайна.
 3. Для GUI: `python -m rg_interp.ui.gui`.
 4. Настройки (устройства ввода/вывода, выбор моделей) хранятся в `config.toml`.

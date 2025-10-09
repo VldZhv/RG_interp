@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rg-interp"
+version = "0.1.0"
+description = "Локальный перевод речи (упрощённая версия для тестов)"
+readme = "README.md"
+authors = [{name = "RG Team"}]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+]
+
+[tool.setuptools]
+package-dir = {"" = "rg_interp"}
+
+[tool.setuptools.packages.find]
+where = ["rg_interp"]
+
+[tool.pytest.ini_options]
+testpaths = ["rg_interp/tests"]
+pythonpath = ["rg_interp"]
