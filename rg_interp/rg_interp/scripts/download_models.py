@@ -1,17 +1,173 @@
-"""Заглушка загрузки моделей."""
+"""Скрипт скачивания и проверки ML-моделей."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+import hashlib
+import json
+import os
 from pathlib import Path
+import tempfile
+from typing import Iterable, List, MutableMapping, Sequence
+from urllib import request
+
+
+# Базовый манифест из трёх небольших файлов. Он подходит для тестов и
+# демонстрации работы утилиты. Для боевого использования рекомендуется
+# переопределять манифест через переменную окружения
+# ``RG_INTERP_MODELS_MANIFEST``.
+DEFAULT_MANIFEST: Sequence[MutableMapping[str, str]] = (
+    {
+        "name": "whisper-small-stub",
+        "url": "https://huggingface.co/datasets/hf-internal-testing/fixtures-documentation/resolve/main/sample_text.txt",
+        "path": "asr/sample_text.txt",
+    },
+    {
+        "name": "opus-mt-ru-en-stub",
+        "url": "https://huggingface.co/datasets/hf-internal-testing/fixtures-documentation/resolve/main/sample_translations.json",
+        "path": "mt/ru-en/sample_translations.json",
+    },
+    {
+        "name": "tts-ru-stub",
+        "url": "https://huggingface.co/datasets/hf-internal-testing/fixtures-documentation/resolve/main/sample_tts.txt",
+        "path": "tts/ru/sample_tts.txt",
+    },
+)
+
+
+class DownloadError(RuntimeError):
+    """Обёртка над ошибками скачивания."""
+
+
+@dataclass(frozen=True)
+class ModelResource:
+    """Описание одной модели или вспомогательного файла."""
+
+    name: str
+    url: str
+    relative_path: Path
+    sha256: str | None = None
+    size: int | None = None
+
+    @classmethod
+    def from_mapping(cls, data: MutableMapping[str, str]) -> "ModelResource":
+        if "name" not in data or "url" not in data:
+            raise ValueError("Каждый элемент манифеста должен содержать поля 'name' и 'url'.")
+        path_value = data.get("path") or data.get("relative_path")
+        if not path_value:
+            raise ValueError("Для ресурса необходимо указать путь 'path' или 'relative_path'.")
+        sha256 = data.get("sha256")
+        size_value = data.get("size")
+        size = int(size_value) if isinstance(size_value, (int, str)) and str(size_value).isdigit() else None
+        return cls(
+            name=str(data["name"]),
+            url=str(data["url"]),
+            relative_path=Path(str(path_value)),
+            sha256=str(sha256) if sha256 else None,
+            size=size,
+        )
+
+
+def _load_manifest(entries: Iterable[MutableMapping[str, str]]) -> List[ModelResource]:
+    return [ModelResource.from_mapping(dict(entry)) for entry in entries]
+
+
+def _verify_checksum(path: Path, expected_sha: str) -> bool:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(64 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest().lower() == expected_sha.lower()
+
+
+def _download_file(resource: ModelResource, cache_dir: Path) -> Path:
+    target = cache_dir / resource.relative_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    if target.exists() and resource.sha256:
+        if _verify_checksum(target, resource.sha256):
+            print(f"Модель {resource.name} уже загружена (SHA256 совпадает).")
+            return target
+        print(f"Хэш для {resource.name} не совпал — перекачиваем.")
+        target.unlink()
+
+    print(f"Скачиваю {resource.name} из {resource.url}")
+    try:
+        with request.urlopen(resource.url) as response:
+            chunk_size = 64 * 1024
+            hasher = hashlib.sha256() if resource.sha256 else None
+            downloaded = 0
+            with tempfile.NamedTemporaryFile(delete=False, dir=target.parent) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                while True:
+                    chunk = response.read(chunk_size)
+                    if not chunk:
+                        break
+                    tmp_file.write(chunk)
+                    downloaded += len(chunk)
+                    if hasher is not None:
+                        hasher.update(chunk)
+    except OSError as exc:  # pragma: no cover - сетевые ошибки сложно воспроизвести в тестах
+        raise DownloadError(f"Не удалось скачать {resource.name}: {exc}") from exc
+
+    if resource.size is not None and downloaded != resource.size:
+        tmp_path.unlink(missing_ok=True)
+        raise DownloadError(
+            f"Размер скачанного файла для {resource.name} отличается от ожидаемого: {downloaded} != {resource.size}."
+        )
+
+    if resource.sha256 is not None:
+        digest = hasher.hexdigest() if hasher else ""
+        if digest.lower() != resource.sha256.lower():
+            tmp_path.unlink(missing_ok=True)
+            raise DownloadError(
+                f"Контрольная сумма SHA256 для {resource.name} не совпала: {digest} != {resource.sha256}."
+            )
+
+    tmp_path.replace(target)
+    return target
+
+
+def _manifest_from_env() -> Iterable[MutableMapping[str, str]] | None:
+    manifest_path = os.getenv("RG_INTERP_MODELS_MANIFEST")
+    if not manifest_path:
+        return None
+    path = Path(manifest_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Указанный манифест {manifest_path} не найден.")
+    text = path.read_text(encoding="utf-8")
+    data = json.loads(text)
+    if not isinstance(data, list):
+        raise ValueError("Манифест должен быть списком объектов.")
+    return [dict(item) for item in data]
 
 
 def main() -> Path:
     cache_dir = Path(".cache/models")
     cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / "README.txt").write_text(
-        "Модели будут скачаны здесь.", encoding="utf-8"
+
+    manifest_data = _manifest_from_env() or [dict(item) for item in DEFAULT_MANIFEST]
+    resources = _load_manifest(manifest_data)
+
+    downloaded: List[dict[str, str]] = []
+    for resource in resources:
+        target = _download_file(resource, cache_dir)
+        downloaded.append({
+            "name": resource.name,
+            "path": str(target.relative_to(cache_dir)),
+        })
+
+    readme_path = cache_dir / "README.txt"
+    readme_path.write_text(
+        "Каталог с загруженными моделями для RG_interp.\n"
+        "Файлы скачиваются через скрипт rg_interp.scripts.download_models.",
+        encoding="utf-8",
     )
+
     marker = cache_dir / ".download_complete"
-    marker.write_text("downloaded", encoding="utf-8")
+    marker.write_text(
+        json.dumps({"resources": downloaded}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
     print(f"Каталог для моделей подготовлен: {cache_dir}")
     return cache_dir
 
