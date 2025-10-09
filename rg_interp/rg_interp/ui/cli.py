@@ -18,6 +18,7 @@ from ..pipeline import SpeechPipeline
 from ..scripts.download_models import main as download_models
 
 
+
 def ensure_models_downloaded(
     cache_dir: Path | None = None,
     download_fn: Callable[[], Path | None] | None = None,
