@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import AsyncIterator, Callable, Iterable, List, Optional, Tuple
 
 import asyncio
 import math
+import struct
+import wave
 from types import ModuleType
 
 from .logging_utils import get_logger, log_stage
@@ -148,6 +151,85 @@ class AudioInput:
                 logger.info("Чтение с микрофона остановлено пользователем")
 
         return generator
+
+    @staticmethod
+    def wav_file_generator(
+        path: str | Path,
+        *,
+        chunk_size: int = 4096,
+    ) -> Tuple[Callable[[], Iterable[float]], int]:
+        """Создаёт генератор, читающий данные из WAV-файла."""
+
+        if chunk_size <= 0:
+            raise ValueError("Размер чанка для WAV-файла должен быть положительным")
+
+        wav_path = Path(path)
+        if not wav_path.exists():
+            raise FileNotFoundError(f"WAV-файл не найден: {wav_path}")
+
+        logger = get_logger("audio_input.wav")
+
+        with wave.open(str(wav_path), "rb") as wav_file:
+            if wav_file.getcomptype() != "NONE":
+                raise ValueError("Поддерживаются только несжатые PCM WAV-файлы")
+            sample_rate = wav_file.getframerate()
+            sample_width = wav_file.getsampwidth()
+            channels = wav_file.getnchannels()
+
+        def generator() -> Iterable[float]:
+            logger.info(
+                "Чтение WAV-файла: path=%s, sample_rate=%s, channels=%s", wav_path, sample_rate, channels
+            )
+            with wave.open(str(wav_path), "rb") as wav_file:
+                while True:
+                    frames = wav_file.readframes(chunk_size)
+                    if not frames:
+                        break
+                    yield from AudioInput._frames_to_samples(frames, sample_width, channels)
+
+        return generator, sample_rate
+
+    @staticmethod
+    def _frames_to_samples(frames: bytes, sample_width: int, channels: int) -> Iterable[float]:
+        if channels <= 0:
+            raise ValueError("Число каналов WAV-файла должно быть положительным")
+
+        if sample_width == 1:
+            unpack_fmt = "<B"
+            scale = 1.0 / 128.0
+        elif sample_width == 2:
+            unpack_fmt = "<h"
+            scale = 1.0 / 32768.0
+        elif sample_width == 4:
+            unpack_fmt = "<i"
+            scale = 1.0 / 2147483648.0
+        else:
+            raise ValueError(
+                "Поддерживаются только WAV-файлы с разрядностью 8, 16 или 32 бита"
+            )
+
+        iterator = struct.iter_unpack(unpack_fmt, frames)
+
+        if channels == 1:
+            for (value,) in iterator:
+                if sample_width == 1:
+                    yield (value - 128) * scale
+                else:
+                    yield value * scale
+            return
+
+        frame: List[float] = []
+        for (value,) in iterator:
+            if sample_width == 1:
+                normalized = (value - 128) * scale
+            else:
+                normalized = value * scale
+            frame.append(normalized)
+            if len(frame) == channels:
+                yield sum(frame) / channels
+                frame.clear()
+        if frame:
+            yield sum(frame) / len(frame)
 
 
 __all__ = ["AudioChunk", "AudioInput"]

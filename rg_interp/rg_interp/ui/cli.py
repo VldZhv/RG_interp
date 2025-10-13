@@ -87,9 +87,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--input",
-        choices=["microphone", "sine"],
+        choices=["microphone", "sine", "wav"],
         default="microphone",
         help="Источник аудио для пайплайна",
+    )
+    parser.add_argument(
+        "--input-file",
+        type=Path,
+        help="Путь к WAV-файлу для режима --input wav",
     )
     parser.add_argument(
         "--input-device",
@@ -159,6 +164,33 @@ def main(args: Iterable[str] | None = None) -> None:
                 yield sample
 
         source = limited_generator
+    elif namespace.input == "wav":
+        if namespace.input_file is None:
+            parser.error("Для режима wav необходимо указать путь через --input-file")
+        wav_generator, wav_sample_rate = AudioInput.wav_file_generator(
+            namespace.input_file,
+            chunk_size=chunk_size,
+        )
+        if wav_sample_rate != config.audio.sample_rate:
+            raise ValueError(
+                "Частота дискретизации WAV-файла должна совпадать с настройкой приложения"
+                f" (ожидалось {config.audio.sample_rate} Гц, получено {wav_sample_rate} Гц)"
+            )
+
+        def limited_wav() -> Iterable[float]:
+            sample_limit = (
+                int(namespace.seconds * wav_sample_rate)
+                if namespace.seconds > 0
+                else None
+            )
+            produced = 0
+            for sample in wav_generator():
+                if sample_limit is not None and produced >= sample_limit:
+                    break
+                produced += 1
+                yield sample
+
+        source = wav_generator if namespace.seconds <= 0 else limited_wav
     else:
         generator = AudioInput.microphone_generator(
             sample_rate=config.audio.sample_rate,
