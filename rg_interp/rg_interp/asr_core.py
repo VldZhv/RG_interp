@@ -88,7 +88,7 @@ class ASRCore:
         # (≈0.64), что заметно выше, чем у живой речи, где огибающая постоянно
         # меняется. Такой сигнал не стоит интерпретировать как внятную реплику.
         amplitude_consistency = mean_amplitude / max_amplitude
-        if amplitude_consistency > 0.55 and zcr < 0.08:
+        if amplitude_consistency > 0.55 and zcr < 0.08 and _has_monotone_envelope(samples):
             return phrases.silence
 
         duration_factor = max(1, min(4, int(round(chunk.duration() * 2))))
@@ -131,6 +131,32 @@ def _count_zero_crossings(samples: Iterable[float]) -> int:
             crossings += 1
         previous = current
     return crossings
+
+
+def _has_monotone_envelope(samples: Sequence[float]) -> bool:
+    """Выявляет сигналы с почти неизменной огибающей."""
+
+    if len(samples) < 32:
+        return True
+
+    window = max(10, len(samples) // 40)
+    averages = []
+    for start in range(0, len(samples), window):
+        chunk = samples[start:start + window]
+        if not chunk:
+            continue
+        averages.append(fmean(abs(value) for value in chunk))
+
+    if len(averages) < 2:
+        return True
+
+    max_avg = max(averages)
+    if max_avg == 0.0:
+        return True
+
+    min_avg = min(averages)
+    variation = (max_avg - min_avg) / max_avg
+    return variation < 0.03
 
 
 _PHRASE_BANK: dict[str, _LanguageTemplates] = {
