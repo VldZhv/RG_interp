@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Iterable
@@ -16,6 +17,7 @@ from ..translation import MTService
 from ..tts_engine import TTSEngine
 from ..pipeline import SpeechPipeline
 from ..scripts.download_models import main as download_models
+from ..logging_utils import setup_logging
 
 
 
@@ -81,15 +83,28 @@ def main(args: Iterable[str] | None = None) -> None:
     parser = build_parser()
     namespace = parser.parse_args(args)
     config = AppConfig.load()
+    setup_logging(level=logging.INFO)
     ensure_models_downloaded()
     pipeline = create_pipeline(config)
 
     mode = namespace.mode
     source_lang, target_lang = mode.split("-")
-    generator = AudioInput.sine_generator()
+    sine_generator = AudioInput.sine_generator()
+
+    total_samples = int(namespace.seconds * config.audio.sample_rate)
+    if total_samples <= 0:
+        raise ValueError("Параметр --seconds должен быть положительным")
+
+    def limited_generator() -> Iterable[float]:
+        produced = 0
+        for sample in sine_generator():
+            if produced >= total_samples:
+                break
+            produced += 1
+            yield sample
 
     async def run_pipeline() -> None:
-        await pipeline.run(generator, config.audio.sample_rate, source_lang, target_lang)
+        await pipeline.run(limited_generator, config.audio.sample_rate, source_lang, target_lang)
 
     asyncio.run(run_pipeline())
     for event in pipeline.events:
