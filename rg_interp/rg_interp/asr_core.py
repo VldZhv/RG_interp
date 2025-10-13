@@ -67,6 +67,7 @@ class ASRCore:
 
         # Средняя абсолютная амплитуда характеризует энергию звука
         mean_amplitude = fmean(abs(value) for value in samples)
+        max_amplitude = max(abs(value) for value in samples)
         # Доля пересечений нуля помогает отличать гласные от шумов и согласных
         zero_crossings = _count_zero_crossings(samples)
         zcr = zero_crossings / max(1, len(samples) - 1)
@@ -77,6 +78,18 @@ class ASRCore:
             return phrases.silence
         if mean_amplitude < 6e-4:
             return phrases.murmur
+
+        if max_amplitude == 0.0:
+            return phrases.silence
+
+        # Монотонные синусоидальные сигналы (например, писк системного бипера)
+        # имеют почти постоянную амплитуду и низкую плотность пересечений нуля.
+        # Для них отношение средней абсолютной амплитуды к максимальной близко к 2/π
+        # (≈0.64), что заметно выше, чем у живой речи, где огибающая постоянно
+        # меняется. Такой сигнал не стоит интерпретировать как внятную реплику.
+        amplitude_consistency = mean_amplitude / max_amplitude
+        if amplitude_consistency > 0.55 and zcr < 0.08:
+            return phrases.silence
 
         duration_factor = max(1, min(4, int(round(chunk.duration() * 2))))
         if zcr < 0.12:
