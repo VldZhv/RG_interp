@@ -8,10 +8,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Iterable
 
+from ..config import AppConfig
+
 from ..audio_input import AudioInput
 from ..audio_output import AudioOutput
 from ..buffer_manager import AudioBufferManager
-from ..config import AppConfig
 from ..asr_core import ASRCore
 from ..translation import MTService
 from ..tts_engine import TTSEngine
@@ -62,20 +63,67 @@ def ensure_models_downloaded(
     return cache_dir
 
 
+def _parse_device(value: str | None) -> int | str | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="RG_interp CLI")
     parser.add_argument("--mode", choices=["ru-en", "en-ru"], default="ru-en")
-    parser.add_argument("--seconds", type=int, default=3, help="Длительность тестового сигнала")
+    parser.add_argument(
+        "--seconds",
+        type=float,
+        default=0.0,
+        help=(
+            "Длительность записи в секундах."
+            " Для синусоиды по умолчанию используется 3 секунды."
+            " Значение 0 включает непрерывный режим."
+        ),
+    )
+    parser.add_argument(
+        "--input",
+        choices=["microphone", "sine"],
+        default="microphone",
+        help="Источник аудио для пайплайна",
+    )
+    parser.add_argument(
+        "--input-device",
+        help="Идентификатор устройства ввода sounddevice (опционально)",
+    )
+    parser.add_argument(
+        "--output-device",
+        help="Идентификатор устройства вывода sounddevice (опционально)",
+    )
+    parser.add_argument(
+        "--no-playback",
+        action="store_true",
+        help="Отключить воспроизведение синтезированной речи",
+    )
     return parser
 
 
-def create_pipeline(config: AppConfig) -> SpeechPipeline:
-    audio_input = AudioInput()
+def create_pipeline(
+    config: AppConfig,
+    *,
+    enable_playback: bool = False,
+    output_device: int | str | None = None,
+) -> SpeechPipeline:
+    chunk_size = max(1, int(config.audio.sample_rate * config.audio.chunk_duration))
+    audio_input = AudioInput(chunk_size=chunk_size)
     buffer_manager = AudioBufferManager()
     asr = ASRCore()
     translator = MTService()
     tts = TTSEngine(sample_rate=config.audio.sample_rate)
-    audio_output = AudioOutput()
+    audio_output = AudioOutput(
+        realtime_playback=enable_playback,
+        device=output_device,
+        channels=config.audio.channels,
+    )
     return SpeechPipeline(audio_input, buffer_manager, asr, translator, tts, audio_output, config)
 
 
@@ -85,28 +133,61 @@ def main(args: Iterable[str] | None = None) -> None:
     config = AppConfig.load()
     setup_logging(level=logging.INFO)
     ensure_models_downloaded()
-    pipeline = create_pipeline(config)
+    pipeline = create_pipeline(
+        config,
+        enable_playback=not namespace.no_playback,
+        output_device=_parse_device(namespace.output_device),
+    )
 
     mode = namespace.mode
     source_lang, target_lang = mode.split("-")
-    sine_generator = AudioInput.sine_generator()
+    chunk_size = pipeline.audio_input.chunk_size
 
-    total_samples = int(namespace.seconds * config.audio.sample_rate)
-    if total_samples <= 0:
-        raise ValueError("Параметр --seconds должен быть положительным")
+    if namespace.input == "sine":
+        sine_generator = AudioInput.sine_generator()
+        duration = namespace.seconds if namespace.seconds > 0 else 3.0
+        total_samples = int(duration * config.audio.sample_rate)
+        if total_samples <= 0:
+            raise ValueError("Параметр --seconds должен быть положительным")
 
-    def limited_generator() -> Iterable[float]:
-        produced = 0
-        for sample in sine_generator():
-            if produced >= total_samples:
-                break
-            produced += 1
-            yield sample
+        def limited_generator() -> Iterable[float]:
+            produced = 0
+            for sample in sine_generator():
+                if produced >= total_samples:
+                    break
+                produced += 1
+                yield sample
+
+        source = limited_generator
+    else:
+        generator = AudioInput.microphone_generator(
+            sample_rate=config.audio.sample_rate,
+            chunk_size=chunk_size,
+            channels=config.audio.channels,
+            device=_parse_device(namespace.input_device),
+        )
+
+        def limited_microphone() -> Iterable[float]:
+            duration = namespace.seconds if namespace.seconds > 0 else None
+            sample_limit = (
+                int(duration * config.audio.sample_rate) if duration is not None else None
+            )
+            produced = 0
+            for sample in generator():
+                if sample_limit is not None and produced >= sample_limit:
+                    break
+                produced += 1
+                yield sample
+
+        source = generator if namespace.seconds <= 0 else limited_microphone
 
     async def run_pipeline() -> None:
-        await pipeline.run(limited_generator, config.audio.sample_rate, source_lang, target_lang)
+        await pipeline.run(source, config.audio.sample_rate, source_lang, target_lang)
 
-    asyncio.run(run_pipeline())
+    try:
+        asyncio.run(run_pipeline())
+    except KeyboardInterrupt:
+        print("Получен сигнал остановки. Завершение работы...")
     for event in pipeline.events:
         print(f"[{event.stage}] {event.payload}")
 
