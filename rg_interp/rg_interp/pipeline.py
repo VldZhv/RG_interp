@@ -67,11 +67,23 @@ class SpeechPipeline:
                 ):
                     await self.buffer_manager.put(chunk)
                 self._events.append(PipelineEvent("buffer", {"duration": chunk.duration()}))
+            # Сигнализируем потребителю о завершении источника специальным чанком
+            await self.buffer_manager.put(
+                AudioChunk(
+                    samples=[],
+                    sample_rate=sample_rate,
+                    language=source_language,
+                    metadata={"end_of_stream": True},
+                )
+            )
 
         async def consumer() -> None:
             while True:
                 self._logger.debug("Ожидание данных из буфера")
                 chunk = await self.buffer_manager.get()
+                if chunk.metadata.get("end_of_stream"):
+                    self._logger.info("Получен сигнал завершения аудиопотока")
+                    break
                 with log_stage("asr", self._logger, extra={"language": chunk.language}):
                     result = self.asr.transcribe(chunk)
                 self._events.append(PipelineEvent("asr", {"text": result.text}))
@@ -98,8 +110,6 @@ class SpeechPipeline:
                     stats.queued_chunks,
                     stats.total_duration,
                 )
-                if stats.queued_chunks == 0:
-                    break
 
         self._logger.info(
             "Старт конвейера: source_lang=%s, target_lang=%s", source_language, target_language
