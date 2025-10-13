@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Callable, Iterable, List, Optional
 
 from .asr_core import ASRCore, ASRResult
@@ -43,6 +45,8 @@ class SpeechPipeline:
         self.config = config or AppConfig()
         self._events: List[PipelineEvent] = []
         self._logger = get_logger("pipeline")
+        self._text_log_path = Path("logs/pipeline_text.log")
+        self._text_log_path.parent.mkdir(parents=True, exist_ok=True)
 
     @property
     def events(self) -> List[PipelineEvent]:
@@ -71,6 +75,7 @@ class SpeechPipeline:
                 with log_stage("asr", self._logger, extra={"language": chunk.language}):
                     result = self.asr.transcribe(chunk)
                 self._events.append(PipelineEvent("asr", {"text": result.text}))
+                self._append_text_log("ASR", result.text)
 
                 with log_stage(
                     "mt",
@@ -79,6 +84,7 @@ class SpeechPipeline:
                 ):
                     translated = self.translator.translate(result.text, result.language, target_language)
                 self._events.append(PipelineEvent("mt", {"text": translated}))
+                self._append_text_log("MT", translated)
 
                 with log_stage("tts", self._logger, extra={"language": target_language}):
                     tts_output = self.tts.synthesize(translated, target_language)
@@ -133,6 +139,19 @@ class SpeechPipeline:
         duration = max(1, length) * 0.05
         num_samples = max(1, int(duration * self.config.audio.sample_rate))
         return [0.0 for _ in range(num_samples)]
+
+    def _append_text_log(self, stage: str, text: str) -> None:
+        """Сохраняет распознанные и переведённые тексты в отдельный файл."""
+
+        if not text:
+            return
+        timestamp = datetime.now().isoformat(timespec="seconds")
+        entry = f"{timestamp} [{stage}] {text}\n"
+        try:
+            with self._text_log_path.open("a", encoding="utf-8") as log_file:
+                log_file.write(entry)
+        except OSError:
+            self._logger.exception("Не удалось записать текстовый лог")
 
 
 __all__ = ["SpeechPipeline", "PipelineEvent"]
