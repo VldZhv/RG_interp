@@ -120,7 +120,7 @@ def create_pipeline(
 ) -> SpeechPipeline:
     chunk_size = max(1, int(config.audio.sample_rate * config.audio.chunk_duration))
     audio_input = AudioInput(chunk_size=chunk_size)
-    buffer_manager = AudioBufferManager()
+    buffer_manager = AudioBufferManager(max_duration=config.audio.buffer_duration)
     asr = ASRCore()
     translator = MTService()
     tts = TTSEngine(sample_rate=config.audio.sample_rate)

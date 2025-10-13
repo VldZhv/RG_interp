@@ -18,6 +18,7 @@ class AudioSettings:
     sample_rate: int = 16_000
     channels: int = 1
     chunk_duration: float = 0.5  # секунды
+    buffer_duration: float = 45.0  # суммарная длительность буфера в секундах
 
 
 @dataclass
