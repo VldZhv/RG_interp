@@ -115,14 +115,12 @@ def _open_resource_stream(resource: ModelResource) -> Iterator[BinaryIO]:
                 f"Некорректный URL '{resource.url}' для {resource.name}: отсутствует путь к ресурсу."
             )
         try:
- codex/fix-download-error-for-whisper-small-stub-bskex8
             resource_root = importlib_resources.files(package)
 
         except (ImportError, ModuleNotFoundError, AttributeError) as exc:
             raise DownloadError(
                 f"Не удалось найти пакет '{package}' для {resource.name}: {exc}"
             ) from exc
-codex/fix-download-error-for-whisper-small-stub-bskex8
         resource_path = resource_root.joinpath(relative_path)
         if not resource_path.exists():
             raise DownloadError(
