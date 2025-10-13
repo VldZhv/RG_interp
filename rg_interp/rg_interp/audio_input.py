@@ -7,6 +7,8 @@ from typing import AsyncIterator, Callable, Iterable, List, Optional
 import asyncio
 import math
 
+from .logging_utils import get_logger, log_stage
+
 
 @dataclass(slots=True)
 class AudioChunk:
@@ -26,15 +28,20 @@ class AudioInput:
 
     def __init__(self, chunk_size: int = 8000) -> None:
         self.chunk_size = chunk_size
+        self._logger = get_logger("audio_input")
 
     async def stream(self, source: Callable[[], Iterable[float]], sample_rate: int) -> AsyncIterator[AudioChunk]:
         """Асинхронно читает данные из источника и формирует чанки."""
 
         loop = asyncio.get_running_loop()
         iterator = iter(source())
+        self._logger.info(
+            "Старт потокового чтения: chunk_size=%s, sample_rate=%s", self.chunk_size, sample_rate
+        )
 
         async def read_chunk() -> Optional[AudioChunk]:
-            data = await loop.run_in_executor(None, self._read_samples, iterator)
+            with log_stage("audio_input.read", self._logger):
+                data = await loop.run_in_executor(None, self._read_samples, iterator)
             if data is None:
                 return None
             return AudioChunk(samples=data, sample_rate=sample_rate)
@@ -43,6 +50,11 @@ class AudioInput:
             chunk = await read_chunk()
             if chunk is None:
                 break
+            self._logger.debug(
+                "Получен чанк: %s семплов, длительность %.3f с",
+                len(chunk.samples),
+                chunk.duration(),
+            )
             yield chunk
 
     def _read_samples(self, iterator: Iterable[float]) -> Optional[List[float]]:
@@ -52,6 +64,7 @@ class AudioInput:
                 data.append(next(iterator))  # type: ignore[arg-type]
         except StopIteration:
             if not data:
+                self._logger.info("Источник аудио завершил работу")
                 return None
         return data
 

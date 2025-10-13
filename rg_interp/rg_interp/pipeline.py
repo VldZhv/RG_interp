@@ -10,6 +10,7 @@ from .audio_input import AudioChunk, AudioInput
 from .audio_output import AudioOutput
 from .buffer_manager import AudioBufferManager
 from .config import AppConfig
+from .logging_utils import get_logger, log_stage
 from .translation import MTService
 from .tts_engine import TTSEngine
 
@@ -41,6 +42,7 @@ class SpeechPipeline:
         self.audio_output = audio_output
         self.config = config or AppConfig()
         self._events: List[PipelineEvent] = []
+        self._logger = get_logger("pipeline")
 
     @property
     def events(self) -> List[PipelineEvent]:
@@ -48,40 +50,82 @@ class SpeechPipeline:
 
     async def run(self, source: Callable[[], Iterable[float]], sample_rate: int, source_language: str, target_language: str) -> None:
         async def producer() -> None:
+            source_name = getattr(source, "__name__", source.__class__.__name__)
+            self._logger.info(
+                "Запуск захвата аудио: источник=%s, частота=%s Гц", source_name, sample_rate
+            )
             async for chunk in self.audio_input.stream(source, sample_rate):
                 chunk.language = source_language
-                await self.buffer_manager.put(chunk)
+                with log_stage(
+                    "buffer.put",
+                    self._logger,
+                    extra={"duration": round(chunk.duration(), 3), "language": source_language},
+                ):
+                    await self.buffer_manager.put(chunk)
                 self._events.append(PipelineEvent("buffer", {"duration": chunk.duration()}))
 
         async def consumer() -> None:
             while True:
+                self._logger.debug("Ожидание данных из буфера")
                 chunk = await self.buffer_manager.get()
-                result = self.asr.transcribe(chunk)
+                with log_stage("asr", self._logger, extra={"language": chunk.language}):
+                    result = self.asr.transcribe(chunk)
                 self._events.append(PipelineEvent("asr", {"text": result.text}))
-                translated = self.translator.translate(result.text, result.language, target_language)
+
+                with log_stage(
+                    "mt",
+                    self._logger,
+                    extra={"source_lang": result.language, "target_lang": target_language},
+                ):
+                    translated = self.translator.translate(result.text, result.language, target_language)
                 self._events.append(PipelineEvent("mt", {"text": translated}))
-                tts_output = self.tts.synthesize(translated, target_language)
-                self.audio_output.play(tts_output.samples, tts_output.sample_rate, target_language)
+
+                with log_stage("tts", self._logger, extra={"language": target_language}):
+                    tts_output = self.tts.synthesize(translated, target_language)
+                with log_stage("audio_output", self._logger, extra={"language": target_language}):
+                    self.audio_output.play(tts_output.samples, tts_output.sample_rate, target_language)
                 self._events.append(PipelineEvent("tts", {"duration": tts_output.duration()}))
-                if self.buffer_manager.stats().queued_chunks == 0:
+
+                stats = self.buffer_manager.stats()
+                self._logger.debug(
+                    "Состояние очереди: %s чанков, длительность %.3f с",
+                    stats.queued_chunks,
+                    stats.total_duration,
+                )
+                if stats.queued_chunks == 0:
                     break
 
+        self._logger.info(
+            "Старт конвейера: source_lang=%s, target_lang=%s", source_language, target_language
+        )
         producer_task = asyncio.create_task(producer())
         consumer_task = asyncio.create_task(consumer())
         await producer_task
         await consumer_task
+        self._logger.info("Конвейер завершён")
 
     def process_texts(self, texts: List[str], source_language: str, target_language: str) -> List[str]:
         """Упрощённая синхронная обработка заранее подготовленных текстов."""
 
         outputs: List[str] = []
         for text in texts:
-            chunk = AudioChunk(samples=self._dummy_samples(len(text)), sample_rate=self.config.audio.sample_rate,
-                               language=source_language, metadata={"transcript": text})
-            result: ASRResult = self.asr.transcribe(chunk)
-            translated = self.translator.translate(result.text, source_language, target_language)
-            tts_output = self.tts.synthesize(translated, target_language)
-            self.audio_output.play(tts_output.samples, tts_output.sample_rate, target_language)
+            self._logger.info(
+                "Обработка предзаписанного текста длиной %s символов", len(text)
+            )
+            chunk = AudioChunk(
+                samples=self._dummy_samples(len(text)),
+                sample_rate=self.config.audio.sample_rate,
+                language=source_language,
+                metadata={"transcript": text},
+            )
+            with log_stage("asr", self._logger, extra={"mode": "offline"}):
+                result: ASRResult = self.asr.transcribe(chunk)
+            with log_stage("mt", self._logger, extra={"mode": "offline"}):
+                translated = self.translator.translate(result.text, source_language, target_language)
+            with log_stage("tts", self._logger, extra={"mode": "offline"}):
+                tts_output = self.tts.synthesize(translated, target_language)
+            with log_stage("audio_output", self._logger, extra={"mode": "offline"}):
+                self.audio_output.play(tts_output.samples, tts_output.sample_rate, target_language)
             outputs.append(translated)
         return outputs
 

@@ -8,6 +8,7 @@ from .asr_core import ASRCore, ASRResult
 from .translation import MTService, TranslationDirection
 from .tts_engine import TTSEngine
 from .audio_output import AudioOutput
+from .logging_utils import get_logger, log_stage, setup_logging
 from .pipeline import SpeechPipeline
 
 __all__ = [
@@ -24,4 +25,7 @@ __all__ = [
     "TTSEngine",
     "AudioOutput",
     "SpeechPipeline",
+    "setup_logging",
+    "log_stage",
+    "get_logger",
 ]
