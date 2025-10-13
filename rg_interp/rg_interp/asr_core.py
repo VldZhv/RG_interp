@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .audio_input import AudioChunk
+from .logging_utils import get_logger, log_stage
 
 
 @dataclass(slots=True)
@@ -21,11 +22,21 @@ class ASRCore:
                  decoder: Optional[Callable[[AudioChunk], str]] = None) -> None:
         self.language_detector = language_detector or self._default_language_detector
         self.decoder = decoder or self._default_decoder
+        self._logger = get_logger("asr")
 
     def transcribe(self, chunk: AudioChunk) -> ASRResult:
-        language = self.language_detector(chunk)
-        text = self.decoder(chunk)
-        return ASRResult(text=text, language=language, confidence=0.9)
+        with log_stage("asr.detect_language", self._logger):
+            language = self.language_detector(chunk)
+        with log_stage("asr.decode", self._logger, extra={"language": language}):
+            text = self.decoder(chunk)
+        result = ASRResult(text=text, language=language, confidence=0.9)
+        self._logger.info(
+            "ASR результат: язык=%s, текст='%s', доверие=%.2f",
+            result.language,
+            result.text,
+            result.confidence,
+        )
+        return result
 
     @staticmethod
     def _default_language_detector(chunk: AudioChunk) -> str:
