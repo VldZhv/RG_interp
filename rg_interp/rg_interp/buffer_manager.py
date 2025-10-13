@@ -20,7 +20,7 @@ class BufferStats:
 class AudioBufferManager:
     """Менеджер очереди аудио с возможностью усечения по времени."""
 
-    def __init__(self, max_duration: float = 15.0) -> None:
+    def __init__(self, max_duration: float = 45.0) -> None:
         self._queue: asyncio.Queue[AudioChunk] = asyncio.Queue()
         self._history: Deque[AudioChunk] = deque()
         self.max_duration = max_duration
