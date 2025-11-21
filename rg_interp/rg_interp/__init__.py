@@ -6,6 +6,7 @@ from .audio_input import AudioInput, AudioChunk
 from .buffer_manager import AudioBufferManager
 from .asr_core import ASRCore, ASRResult
 from .translation import MTService, TranslationDirection
+from .config_export import export_anchors_with_zones
 from .tts_engine import TTSEngine
 from .audio_output import AudioOutput
 from .logging_utils import get_logger, log_stage, setup_logging
@@ -22,6 +23,7 @@ __all__ = [
     "ASRResult",
     "MTService",
     "TranslationDirection",
+    "export_anchors_with_zones",
     "TTSEngine",
     "AudioOutput",
     "SpeechPipeline",
